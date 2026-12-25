@@ -1,0 +1,84 @@
+name: Jadwal Sandbox InstaBox
+
+on:
+  schedule:
+    # Semua jam cron GitHub Actions memakai UTC. WIB = UTC+7.
+    # Resume: 08.00, 12.10, 20.08, 04.09 WIB
+    - cron: "0 1 * * *"
+    - cron: "10 5 * * *"
+    - cron: "8 13 * * *"
+    - cron: "9 21 * * *"
+    # Suspend: 12.02, 20.01, 04.01, 07.53 WIB
+    - cron: "2 5 * * *"
+    - cron: "1 13 * * *"
+    - cron: "1 21 * * *"
+    - cron: "53 0 * * *"
+    # Sentuhan aktivitas tiap 25 menit (dijaga jam WIB di langkah exec)
+    - cron: "*/25 * * * *"
+  workflow_dispatch:
+    inputs:
+      aksi:
+        description: "Aksi manual untuk tes"
+        required: true
+        type: choice
+        options:
+          - resume
+          - suspend
+          - exec
+
+jobs:
+  jadwal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID }}
+      API: https://api.instabox.sh
+    steps:
+      - name: Tentukan aksi dari jadwal
+        id: aksi
+        run: |
+          case "${{ github.event.schedule }}" in
+            "0 1 * * *"|"10 5 * * *"|"8 13 * * *"|"9 21 * * *") echo "aksi=resume" >> "$GITHUB_OUTPUT" ;;
+            "2 5 * * *"|"1 13 * * *"|"1 21 * * *"|"53 0 * * *") echo "aksi=suspend" >> "$GITHUB_OUTPUT" ;;
+            "*/25 * * * *") echo "aksi=exec" >> "$GITHUB_OUTPUT" ;;
+            *) echo "aksi=${{ inputs.aksi }}" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Resume sandbox
+        if: steps.aksi.outputs.aksi == 'resume'
+        run: |
+          curl -sS --fail-with-body -X POST "$API/v1/machines/$INSTABOX_MACHINE_ID/resume" \
+            -H "X-API-Key: $INSTABOX_API_KEY" \
+            -H "Idempotency-Key: resume-$(date +%s)" \
+            -H "Content-Type: application/json" \
+            -d '{}'
+
+      - name: Suspend sandbox
+        if: steps.aksi.outputs.aksi == 'suspend'
+        run: |
+          curl -sS --fail-with-body -X POST "$API/v1/machines/$INSTABOX_MACHINE_ID/suspend" \
+            -H "X-API-Key: $INSTABOX_API_KEY" \
+            -H "Idempotency-Key: suspend-$(date +%s)" \
+            -H "Content-Type: application/json" \
+            -d '{}'
+
+      - name: Sentuhan aktivitas (exec health)
+        if: steps.aksi.outputs.aksi == 'exec'
+        run: |
+          # Hanya sentuh di dalam jendela nyala WIB:
+          # 08.00-12.01, 12.10-20.00, 20.08-04.00, 04.09-07.52
+          MENIT=$((10#$(TZ=Asia/Jakarta date +%H) * 60 + 10#$(TZ=Asia/Jakarta date +%M)))
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || \
+             { [ "$MENIT" -ge 481 ] && [ "$MENIT" -le 721 ]; } || \
+             { [ "$MENIT" -ge 730 ] && [ "$MENIT" -le 1200 ]; } || \
+             { [ "$MENIT" -ge 1208 ] || [ "$MENIT" -le 240 ]; } || \
+             { [ "$MENIT" -ge 249 ] && [ "$MENIT" -le 472 ]; }; then
+            curl -sS --fail-with-body -X POST "$API/v1/machines/$INSTABOX_MACHINE_ID/exec" \
+              -H "X-API-Key: $INSTABOX_API_KEY" \
+              -H "Idempotency-Key: exec-$(date +%s)" \
+              -H "Content-Type: application/json" \
+              -d '{"cmd":"curl -s http://localhost:4000/health"}'
+          else
+            echo "Di luar jendela nyala, lewati."
+          fi
